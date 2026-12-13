@@ -18,8 +18,7 @@ import { initCandidateReviewModal } from './review.js';
 async function initializeApp() {
     console.log('Initializing Metadata Updater UI...');
 
-    // Wait for pywebview to be ready
-    window.addEventListener('pywebviewready', async () => {
+    const onPyWebViewReady = async () => {
         console.log('pywebview ready');
 
         // Initialize API
@@ -44,7 +43,14 @@ async function initializeApp() {
         updateProcessingUI();
 
         console.log('App initialized successfully');
-    });
+    };
+
+    // Handle case where pywebviewready already fired before this deferred module loaded
+    if (window.pywebview && window.pywebview.api) {
+        await onPyWebViewReady();
+    } else {
+        window.addEventListener('pywebviewready', onPyWebViewReady, { once: true });
+    }
 }
 
 // Start initialization when DOM is ready

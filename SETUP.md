@@ -13,7 +13,7 @@ This guide will help you set up the Metadata Updater application with the requir
 ## Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/yourusername/metadata_updater.git
+git clone https://github.com/djzrex/metadata_updater.git
 cd metadata_updater
 ```
 
@@ -94,6 +94,7 @@ All sensitive configuration is stored in the `.env` file. The variables are:
 | `SPOTIFY_CLIENT_ID` | Spotify API authentication | Spotify Developer Dashboard |
 | `SPOTIFY_CLIENT_SECRET` | Spotify API authentication | Spotify Developer Dashboard |
 | `OPENROUTER_API_KEY` | OpenRouter API access | OpenRouter Keys page |
+| `AI_MODEL` | Optional OpenRouter model override (default: `google/gemini-2.5-flash`) | `src/constants.py` |
 
 **Important**: Never commit `.env` to version control. The file is automatically excluded by `.gitignore`.
 
@@ -127,7 +128,7 @@ cat .env
 
 1. Ensure all dependencies are installed: `pip install -r requirements_webview.txt`
 2. Verify Python version is 3.12+: `python --version`
-3. Check the debug log: `cat docs/metadata_updater_debug.txt`
+3. Enable debug logging by setting `ENABLE_DEBUG_LOGGING = True` in `src/main.py`, then inspect `docs/metadata_updater_debug.txt` (or `CACHE_DIR` in packaged builds)
 
 ## Security Notes
 
@@ -144,6 +145,6 @@ cat .env
 ## Support
 
 For issues or questions:
-1. Check the debug log: `docs/metadata_updater_debug.txt`
+1. Enable `ENABLE_DEBUG_LOGGING = True` in `src/main.py` and check `docs/metadata_updater_debug.txt`
 2. Review existing issues on GitHub
 3. Create a new issue with details about your error

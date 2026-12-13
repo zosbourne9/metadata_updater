@@ -2,17 +2,17 @@
 # PyInstaller specification for Metadata Updater (pywebview version)
 # This spec file configures PyInstaller to bundle the pywebview application
 
-from PyInstaller.utils.hooks import get_module_file_attribute
-import os
+import sys
 
 block_cipher = None
 
 # Platform-appropriate icon: .ico for Windows EXE, .icns for macOS bundles
-import sys
 if sys.platform == 'win32':
     APP_ICON = 'assets/icon.ico'
-else:
+elif sys.platform == 'darwin':
     APP_ICON = 'assets/icon.icns'
+else:
+    APP_ICON = None
 
 # Analysis: define what gets bundled into the application
 a = Analysis(
@@ -23,6 +23,9 @@ a = Analysis(
         # Configuration and data files
         ('config/categorized_genres.json', 'config'),
         ('config/genre_characteristics.json', 'config'),
+        # Application icon assets
+        ('assets/icon.ico', 'assets'),
+        ('assets/icon.icns', 'assets'),
         # Web UI files for pywebview
         ('web/index.html', 'web'),
         ('web/styles.css', 'web'),
@@ -39,9 +42,9 @@ a = Analysis(
         ('web/js/buttons.js', 'web/js'),
     ],
     hiddenimports=[
-        # PyWebView dependencies
-        'pywebview',
-        'pywebview.api',
+        # PyWebView dependencies (package imports as 'webview')
+        'webview',
+        'webview.dom',
         # Audio processing
         'mutagen',
         'mutagen.mp3',
@@ -53,6 +56,7 @@ a = Analysis(
         'requests.exceptions',
         'musicbrainzngs',
         'openai',
+        'rapidfuzz',
         # Web scraping (Riddim scraper)
         'httpx',
         'bs4',
@@ -69,9 +73,7 @@ a = Analysis(
         'rate_limiter',
         'unified_cache_manager',
         'resource_path',
-        'genre_finder',
         'enhanced_genre_detector',
-        'genre_patterns',
         'audio_utilities',
         'riddim_scraper',
     ],
@@ -126,7 +128,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=[APP_ICON],
+    icon=[APP_ICON] if APP_ICON else None,
 )
 
 # BUNDLE: create macOS app bundle

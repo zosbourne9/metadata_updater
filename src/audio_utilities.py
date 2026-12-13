@@ -3,14 +3,32 @@ import logging
 logger = logging.getLogger(__name__)
 
 import os
+import re
 import time
+import threading
 from typing import Dict, Optional, Tuple
+from constants import MAX_FILENAME_LENGTH
+
+_WINDOWS_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def _decode_mp4_value(val) -> str:
+    """Decode MP4 atom value (str, bytes, or MP4FreeForm) to str."""
+    if isinstance(val, (bytes, bytearray)):
+        return val.decode("utf-8", errors="replace")
+    return str(val) if val is not None else ""
+
 
 class AudioUtilities:
     """Lightweight audio file utilities for MP3/M4A metadata handling."""
     
     def __init__(self, status_update_callback=None):
         self.status_update_callback = status_update_callback
+        self._rename_lock = threading.Lock()
     
     def emit_status(self, message):
         """Emit status update through callback."""
@@ -73,20 +91,18 @@ class AudioUtilities:
         metadata = {}
         try:
             if isinstance(audio, MP3):
-                if "TIT2" in audio:
-                    metadata["title"] = audio["TIT2"].text[0]
-                if "TPE1" in audio:
-                    metadata["artist"] = audio["TPE1"].text[0]
-                if "TALB" in audio:
-                    metadata["album"] = audio["TALB"].text[0]
-                if "TCON" in audio:
-                    metadata["genre"] = audio["TCON"].text[0]
-                if "TDRC" in audio:
+                if "TIT2" in audio and audio["TIT2"].text:
+                    metadata["title"] = str(audio["TIT2"].text[0])
+                if "TPE1" in audio and audio["TPE1"].text:
+                    metadata["artist"] = str(audio["TPE1"].text[0])
+                if "TALB" in audio and audio["TALB"].text:
+                    metadata["album"] = str(audio["TALB"].text[0])
+                if "TCON" in audio and audio["TCON"].text:
+                    metadata["genre"] = str(audio["TCON"].text[0])
+                if "TDRC" in audio and audio["TDRC"].text:
                     metadata["year"] = str(audio["TDRC"].text[0])
-                try:
-                    metadata["composer"] = audio.get("TCOM", [""])[0]
-                except Exception:
-                    pass
+                if "TCOM" in audio and getattr(audio["TCOM"], "text", None):
+                    metadata["composer"] = str(audio["TCOM"].text[0])
                 # Look for COMM frames - prefer empty description (standard) over others
                 comm_frame = None
                 for key in audio.keys():
@@ -99,22 +115,31 @@ class AudioUtilities:
                         elif comm_frame is None:
                             # Fallback to any COMM frame if no standard one found
                             comm_frame = frame
-                if comm_frame:
-                    metadata["comments"] = comm_frame.text[0]
+                if comm_frame and getattr(comm_frame, "text", None):
+                    metadata["comments"] = str(comm_frame.text[0])
 
                 # Read rating from POPM frame (Serato DJ Pro 4.0 uses this for ratings)
                 metadata["rating"] = self._read_popm_rating(audio)
 
             elif isinstance(audio, MP4):
+                subgenres_atom = audio.get("----:com.apple.iTunes:subgenres")
+                comments_val = (
+                    _decode_mp4_value(subgenres_atom[0])
+                    if subgenres_atom
+                    else _decode_mp4_value(audio.get("©cmt", [""])[0])
+                )
+                rating_atom = audio.get("----:com.apple.iTunes:RATING")
+                rating_val = _decode_mp4_value(rating_atom[0]) if rating_atom else ""
+
                 metadata = {
-                    "title": audio.get("©nam", [""])[0],
-                    "artist": audio.get("©ART", [""])[0],
-                    "album": audio.get("©alb", [""])[0],
-                    "genre": audio.get("©gen", [""])[0],
-                    "year": str(audio.get("©day", [""])[0]) if "©day" in audio else "",
-                    "composer": audio.get("©wrt", [""])[0],
-                    "comments": audio.get("----:com.apple.iTunes:subgenres", [""])[0] if "----:com.apple.iTunes:subgenres" in audio else audio.get("©cmt", [""])[0],
-                    "rating": audio.get("----:com.apple.iTunes:RATING", [""])[0],
+                    "title": _decode_mp4_value(audio.get("©nam", [""])[0]),
+                    "artist": _decode_mp4_value(audio.get("©ART", [""])[0]),
+                    "album": _decode_mp4_value(audio.get("©alb", [""])[0]),
+                    "genre": _decode_mp4_value(audio.get("©gen", [""])[0]),
+                    "year": _decode_mp4_value(audio.get("©day", [""])[0]) if "©day" in audio else "",
+                    "composer": _decode_mp4_value(audio.get("©wrt", [""])[0]),
+                    "comments": comments_val,
+                    "rating": rating_val,
                 }
                 for field in ["title", "artist", "album", "genre", "year", "composer", "comments", "rating"]:
                     if field not in metadata:
@@ -227,11 +252,14 @@ class AudioUtilities:
                                 del audio["©cmt"]
                             audio["©cmt"] = [value]
                         elif key == "rating":
-                            # Write rating to M4A iTunes atom
+                            # Write rating to M4A iTunes freeform atom as MP4FreeForm (bytes)
+                            from mutagen.mp4 import MP4FreeForm
                             logger.info(f"Writing M4A rating: {value}")
                             if "----:com.apple.iTunes:RATING" in audio:
                                 del audio["----:com.apple.iTunes:RATING"]
-                            audio["----:com.apple.iTunes:RATING"] = [value]
+                            audio["----:com.apple.iTunes:RATING"] = [
+                                MP4FreeForm(str(value).encode("utf-8"))
+                            ]
                     except Exception as field_error:
                         logger.error(f"Warning: Error setting MP4 field {key}: {field_error}")
                         continue
@@ -338,13 +366,19 @@ class AudioUtilities:
             logger.error(f"Error extracting version marker: {e}")
             return ""
 
-    def _sanitize_for_rename(self, name: str) -> str:
-        """Remove only filesystem-illegal characters, preserving apostrophes, ampersands, etc."""
-        import re
+    def _sanitize_for_rename(self, name: str, max_length: int = MAX_FILENAME_LENGTH - 10) -> str:
+        """Remove filesystem-illegal characters, control chars, and Windows reserved names."""
         invalid = '<>:"/\\|?*'
-        cleaned = "".join("" if c in invalid else c for c in name)
+        cleaned = "".join(
+            "" if (c in invalid or ord(c) < 32) else c
+            for c in name
+        )
         # Collapse whitespace and strip trailing dots/spaces (illegal on Windows)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip().strip('.')
+        if cleaned.upper() in _WINDOWS_RESERVED_NAMES:
+            cleaned = f"_{cleaned}"
+        if max_length and len(cleaned) > max_length:
+            cleaned = cleaned[:max_length].rstrip(' .')
         return cleaned
 
     def rename_file(self, file_path: str, artist: str, title: str) -> Optional[str]:
@@ -355,7 +389,6 @@ class AudioUtilities:
         Returns the new path on success, the unchanged path if no rename was needed,
         or None on failure.
         """
-        import re
         try:
             if not artist or not title:
                 return None
@@ -382,25 +415,37 @@ class AudioUtilities:
             else:
                 new_base = f"{main_artist} - {clean_title}"
 
-            new_base = self._sanitize_for_rename(new_base)
+            max_base_len = max(1, MAX_FILENAME_LENGTH - len(ext) - 10)
+            new_base = self._sanitize_for_rename(new_base, max_length=max_base_len)
             if not new_base:
                 return None
 
             new_path = os.path.join(directory, new_base + ext)
 
-            # Nothing to do if the name is already correct
+            # Nothing to do if the name is already exact
             if os.path.normpath(new_path) == os.path.normpath(file_path):
                 return file_path
 
-            # Avoid clobbering a different existing file
-            candidate = new_path
-            counter = 1
-            while os.path.exists(candidate) and os.path.normpath(candidate) != os.path.normpath(file_path):
-                candidate = os.path.join(directory, f"{new_base} ({counter}){ext}")
-                counter += 1
-            new_path = candidate
+            with self._rename_lock:
+                # Handle case-only rename on case-insensitive filesystems (Windows/macOS)
+                is_case_only_rename = (
+                    os.path.normcase(os.path.normpath(new_path))
+                    == os.path.normcase(os.path.normpath(file_path))
+                )
+                if is_case_only_rename:
+                    tmp_path = os.path.join(directory, f".__tmp_rename_{os.getpid()}_{threading.get_ident()}{ext}")
+                    os.rename(file_path, tmp_path)
+                    os.rename(tmp_path, new_path)
+                else:
+                    # Avoid clobbering a different existing file
+                    candidate = new_path
+                    counter = 1
+                    while os.path.exists(candidate):
+                        candidate = os.path.join(directory, f"{new_base} ({counter}){ext}")
+                        counter += 1
+                    new_path = candidate
+                    os.rename(file_path, new_path)
 
-            os.rename(file_path, new_path)
             self.emit_status(f"Renamed to: {os.path.basename(new_path)}")
             return new_path
 

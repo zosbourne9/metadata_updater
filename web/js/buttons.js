@@ -17,7 +17,7 @@ export function setupButtons() {
         try {
             const files = await window.pywebview.api.choose_files();
             if (files && files.length > 0) {
-                await handleFileSelection(files.map(f => ({ name: f, path: f })));
+                await handleFileSelection(files.map(f => ({ name: f, path: f })), true);
             }
         } catch (error) {
             console.error('Error selecting files:', error);
@@ -67,10 +67,6 @@ export function setupButtons() {
     }
 
     document.getElementById('startProcessBtn').addEventListener('click', startProcessing);
-    document.getElementById('pauseProcessBtn').addEventListener('click', () => {
-        // Pause functionality not yet implemented
-        console.log('Pause not yet implemented');
-    });
     document.getElementById('cancelProcessBtn').addEventListener('click', cancelProcessing);
 }
 

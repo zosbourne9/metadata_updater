@@ -60,7 +60,7 @@ export function initCandidateReviewModal() {
     const skipBtn = document.getElementById('skipFileBtn');
 
     if (closeBtn) {
-        closeBtn.addEventListener('click', closeCandidateReviewModal);
+        closeBtn.addEventListener('click', skipCurrentFile);
     }
     if (skipBtn) {
         skipBtn.addEventListener('click', skipCurrentFile);
@@ -106,18 +106,18 @@ export function showCandidateReviewModal() {
         tableBody.innerHTML = '<tr><td colspan="6">No candidates available</td></tr>';
     }
 
-    // Pre-fill manual metadata form with title and artist from best match
-    if (bestMatch) {
-        document.getElementById('manualTitle').value = bestMatch.title || '';
-        document.getElementById('manualArtist').value = bestMatch.artist || '';
-        // Clear other fields
-        document.getElementById('manualAlbum').value = '';
-        document.getElementById('manualYear').value = '';
-        document.getElementById('manualGenre').value = '';
-        document.getElementById('manualSubgenres').value = '';
-    }
+    // Always reset manual metadata form and candidates table visibility
+    document.getElementById('manualTitle').value = bestMatch?.title || '';
+    document.getElementById('manualArtist').value = bestMatch?.artist || '';
+    document.getElementById('manualAlbum').value = '';
+    document.getElementById('manualYear').value = '';
+    document.getElementById('manualGenre').value = '';
+    document.getElementById('manualSubgenres').value = '';
 
-    // Hide manual metadata form initially
+    const candidatesTable = document.querySelector('#candidateReviewModal table');
+    if (candidatesTable) candidatesTable.style.display = 'table';
+
+    // Hide manual metadata form and edit fields initially
     document.getElementById('manualMetadataForm').classList.add('hidden');
     document.getElementById('editFields').classList.add('hidden');
 
@@ -217,6 +217,9 @@ export async function submitCandidateSelection() {
         // Start with selected candidate as base
         if (appState.reviewMode.selectedIndex >= 0 && appState.reviewMode.selectedIndex < appState.reviewMode.candidates.length) {
             selectedMetadata = { ...appState.reviewMode.candidates[appState.reviewMode.selectedIndex] };
+        } else if (!editTitle && !editArtist && !editAlbum && !editYear) {
+            showNotification('Please select a candidate, enter manual metadata, or click Skip File.', 'error');
+            return;
         }
 
         // Override with any manual edits

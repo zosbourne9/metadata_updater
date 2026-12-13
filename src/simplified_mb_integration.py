@@ -4,15 +4,31 @@ import re
 import logging
 import socket
 import random
+import threading
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
 from typing import Optional, Dict, Callable
-from urllib.error import URLError
+from urllib.error import URLError, HTTPError
 from rate_limiter import UnifiedRateLimiter
 
 # Suppress musicbrainzngs debug spam messages
 logging.getLogger('musicbrainzngs').setLevel(logging.ERROR)
+
+_LUCENE_SPECIAL_RE = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
+_TITLE_STOP_WORDS = frozenset({
+    'the', 'and', 'for', 'you', 'your', 'with', 'from', 'that', 'this',
+    'are', 'was', 'were', 'have', 'has', 'had', 'not', 'but', 'all',
+    'can', 'her', 'his', 'out', 'one', 'our', 'who', 'get', 'got',
+    'like', 'love', 'dont', 'cant', 'wont', 'into', 'over', 'back',
+})
+
+
+def escape_lucene_query(text: str) -> str:
+    """Escape Lucene query syntax special characters."""
+    if not text:
+        return ''
+    return _LUCENE_SPECIAL_RE.sub(r'\\\1', text)
 
 class SimplifiedMusicBrainzIntegration:
     """
@@ -36,15 +52,10 @@ class SimplifiedMusicBrainzIntegration:
         # Disable musicbrainzngs built-in rate limiting - we handle it ourselves
         musicbrainzngs.set_rate_limit(False)
 
-        # Set socket timeout to prevent hanging on large responses (30 seconds)
-        import socket as socket_module
-        socket_module.setdefaulttimeout(30)
-
-        # Initialize rate limiting
+        # Initialize rate limiting & thread-safe counters
         self.rate_limiter = UnifiedRateLimiter()
+        self._stats_lock = threading.Lock()
         self.api_call_count = 0
-
-        # Track connection errors separately for diagnostics
         self.connection_error_count = 0
 
         logger.info("Simplified MusicBrainz integration initialized")
@@ -85,16 +96,30 @@ class SimplifiedMusicBrainzIntegration:
                 # Get the method and make the call
                 method = getattr(musicbrainzngs, method_name)
                 response = method(*args, **kwargs)
-                self.api_call_count += 1
-
-                # Reset error count on success
-                self.connection_error_count = 0
+                with self._stats_lock:
+                    self.api_call_count += 1
+                    self.connection_error_count = 0
                 return response
+
+            except musicbrainzngs.ResponseError as e:
+                # Do not retry 4xx client errors (400 Bad Request, 404 Not Found, etc.)
+                cause = getattr(e, 'cause', None)
+                status_code = getattr(cause, 'code', None)
+                if status_code is not None and 400 <= status_code < 500:
+                    logger.warning(f"MusicBrainz HTTP {status_code} (not retrying): {e}")
+                    return None
+                retries += 1
+                if retries == max_retries:
+                    logger.error(f"MusicBrainz ResponseError after {max_retries} attempts: {e}")
+                    return None
+                base_delay = min(60, 5 * (2 ** (retries - 1)))
+                time.sleep(base_delay + random.uniform(0, base_delay * 0.1))
 
             except (socket.error, socket.timeout, URLError, ConnectionError, TimeoutError) as e:
                 # Connection-level errors (network issues)
                 retries += 1
-                self.connection_error_count += 1
+                with self._stats_lock:
+                    self.connection_error_count += 1
                 error_type = type(e).__name__
                 error_msg = f"Status: Connection error in MusicBrainz API call (attempt {retries}/{max_retries}): {error_type}: {e}"
                 self.emit_status(error_msg)
@@ -358,43 +383,43 @@ class SimplifiedMusicBrainzIntegration:
                                     logger.info(f"Found acceptable release via primary artist search: {metadata.get('album')}")
                                     return metadata
 
-            # Fallback: search by artist only, but FILTER for recordings that share words with the original title
+            # Fallback: search by artist only, but FILTER for recordings that genuinely match the title
             logger.info(f"Falling back to full artist-only search with title filtering: {artist}")
-            artist_query = f'artist:{artist}'
+            safe_artist = escape_lucene_query(artist)
+            artist_query = f'artist:"{safe_artist}"'
             artist_response = self._api_call('search_recordings', query=artist_query, limit=100)
             if artist_response and 'recording-list' in artist_response:
                 artist_recordings = artist_response['recording-list']
 
-                # Extract title words to filter results
-                title_words = set(title.lower().split())
-                title_words.discard('bonehead')  # Remove common noise words
-                title_words = [w for w in title_words if len(w) > 2]  # Keep only meaningful words
+                # Extract meaningful non-stop-word title tokens
+                title_words = [
+                    w for w in set(re.findall(r'[a-z0-9]+', title.lower()))
+                    if len(w) > 2 and w not in _TITLE_STOP_WORDS
+                ]
 
-                # Look for recordings that:
-                # 1. Share words with the original title (fuzzy match)
-                # 2. Have good releases (score > 100)
                 for recording in artist_recordings:
                     rec_title = recording.get('title', '').lower()
-
-                    # Check if recording title shares any words with the search title
-                    rec_words = set(rec_title.split())
+                    rec_words = set(re.findall(r'[a-z0-9]+', rec_title))
                     shared_words = rec_words.intersection(title_words)
+                    title_sim = self._string_similarity(rec_title, title.lower().strip())
 
-                    if shared_words or self._is_fuzzy_match(recording, artist, title):
+                    if self._is_fuzzy_match(recording, artist, title) or (shared_words and title_sim >= 0.55):
                         score = self._score_recording(recording, artist)
-                        if score > 100:  # Only consider recordings with positive scores
+                        if score > 100:
                             metadata = self._extract_metadata(recording)
                             if metadata:
                                 logger.info(f"Found acceptable release via artist-only search: {metadata.get('album')}")
                                 return metadata
 
-            # Final fallback: try searching with just the first word of the title
-            # This handles cases where title spelling is completely different but shares keywords
-            title_words = title.split()
-            if title_words and len(title_words[0]) > 3:
+            # Final fallback: try searching with just the first meaningful word of the title
+            title_words = [
+                w for w in re.findall(r'[a-z0-9]+', title.lower())
+                if len(w) > 3 and w not in _TITLE_STOP_WORDS
+            ]
+            if title_words:
                 first_word = title_words[0]
                 logger.info(f"Final fallback: searching for artist + first word only: {artist} + {first_word}")
-                keyword_query = f'artist:{artist} AND recording:{first_word}'
+                keyword_query = f'artist:"{safe_artist}" AND recording:{escape_lucene_query(first_word)}'
                 keyword_response = self._api_call('search_recordings', query=keyword_query, limit=30)
                 if keyword_response and 'recording-list' in keyword_response:
                     keyword_recordings = keyword_response['recording-list']
@@ -411,6 +436,11 @@ class SimplifiedMusicBrainzIntegration:
                                         break
 
                         if not main_artist_match:
+                            continue
+
+                        # Require reasonable title similarity so "Love Story" never matches "Love Yourself"
+                        rec_title = recording.get('title', '').lower().strip()
+                        if self._string_similarity(rec_title, title.lower().strip()) < 0.55:
                             continue
 
                         score = self._score_recording(recording, artist)
@@ -1330,3 +1360,4 @@ class SimplifiedMusicBrainzIntegration:
                 return False
         except Exception as e:
             logger.error(f"✗ MusicBrainz API health check failed: {e}")
+            return False

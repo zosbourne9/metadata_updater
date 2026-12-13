@@ -12,6 +12,7 @@ Usage:
 """
 
 import httpx
+import threading
 from bs4 import BeautifulSoup
 
 from constants import HTTP_TIMEOUT
@@ -60,6 +61,7 @@ class RiddimScraper:
             response.raise_for_status()
 
             songs = self._parse_search_results(response.text)
+            self.is_available = True
             logger.info(f"RiddimGuide: Found {len(songs)} songs for query: {query}")
             return songs
 
@@ -124,10 +126,13 @@ class RiddimScraper:
             return []
 
     def _extract_text(self, cell) -> str:
-        """Extract text from a table cell, handling links."""
+        """Extract text from a table cell, handling single or multiple links."""
         try:
-            if cell.find("a"):
-                return cell.find("a").get_text(strip=True)
+            links = cell.find_all("a")
+            if links:
+                parts = [a.get_text(strip=True) for a in links if a.get_text(strip=True)]
+                if parts:
+                    return ", ".join(parts)
             return cell.get_text(strip=True)
         except AttributeError:
             return ""
@@ -150,11 +155,14 @@ class RiddimScraper:
 
 # Global singleton instance
 _scraper_instance: Optional[RiddimScraper] = None
+_scraper_lock = threading.Lock()
 
 
 def get_riddim_scraper() -> RiddimScraper:
-    """Get or create the global riddim scraper instance."""
+    """Get or create the global riddim scraper instance (thread-safe)."""
     global _scraper_instance
     if _scraper_instance is None:
-        _scraper_instance = RiddimScraper()
+        with _scraper_lock:
+            if _scraper_instance is None:
+                _scraper_instance = RiddimScraper()
     return _scraper_instance

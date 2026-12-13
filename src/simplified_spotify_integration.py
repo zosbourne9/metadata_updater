@@ -5,9 +5,11 @@ logger = logging.getLogger(__name__)
 import requests
 import base64
 import time
+import threading
 from typing import Optional, Dict
 
 from constants import SPOTIFY_TIMEOUT
+from resource_path import get_resource_path
 
 class SimplifiedSpotifyIntegration:
     """
@@ -25,6 +27,8 @@ class SimplifiedSpotifyIntegration:
         self.cache_manager = cache_manager
         self.access_token = None
         self.token_expires_at = 0
+        self._token_lock = threading.Lock()
+        self._session = requests.Session()
 
         # Store callback for status updates
         self.status_update_callback = status_update_callback
@@ -32,8 +36,9 @@ class SimplifiedSpotifyIntegration:
         # Logger for detailed search debugging
         self.debug_logger = debug_logger
 
-        # Load credentials
-        self._load_credentials()
+        # Load credentials only if not explicitly passed
+        if not (self.client_id and self.client_secret):
+            self._load_credentials()
 
         logger.info("Simplified Spotify integration initialized")
 
@@ -59,17 +64,13 @@ class SimplifiedSpotifyIntegration:
             import json
             import os
 
-            creds_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                'config',
-                'spotify_credentials.json'
-            )
+            creds_path = get_resource_path('config/spotify_credentials.json')
 
             if not os.path.exists(creds_path):
                 logger.warning("Warning: No Spotify credentials found (.env or config/spotify_credentials.json)")
                 return
 
-            with open(creds_path, 'r') as f:
+            with open(creds_path, 'r', encoding='utf-8') as f:
                 creds = json.load(f)
 
             self.client_id = creds.get('client_id')
@@ -83,48 +84,44 @@ class SimplifiedSpotifyIntegration:
         except Exception as e:
             logger.error(f"Warning: Could not load Spotify credentials: {e}")
 
-    def _get_access_token(self):
-        """Get access token using client credentials flow."""
-        try:
-            current_time = time.time()
-            
-            # Check if we have a valid token
-            if self.access_token and current_time < self.token_expires_at:
+    def _get_access_token(self, force_refresh: bool = False):
+        """Get access token using client credentials flow (thread-safe)."""
+        with self._token_lock:
+            try:
+                current_time = time.time()
+
+                # Check if we have a valid token
+                if not force_refresh and self.access_token and current_time < self.token_expires_at:
+                    return self.access_token
+
+                if not self.client_id or not self.client_secret:
+                    return None
+
+                auth_url = 'https://accounts.spotify.com/api/token'
+                client_creds = f"{self.client_id}:{self.client_secret}"
+                client_creds_b64 = base64.b64encode(client_creds.encode()).decode()
+
+                headers = {
+                    'Authorization': f'Basic {client_creds_b64}',
+                    'Content-Type': 'application/x-www-form-urlencoded'
+                }
+
+                data = {'grant_type': 'client_credentials'}
+
+                response = self._session.post(auth_url, headers=headers, data=data, timeout=SPOTIFY_TIMEOUT)
+                response.raise_for_status()
+
+                token_data = response.json()
+                self.access_token = token_data['access_token']
+                expires_in = token_data.get('expires_in', 3600)
+                self.token_expires_at = current_time + expires_in - 60  # 60s buffer
+
+                logger.info("Spotify access token obtained")
                 return self.access_token
-            
-            if not self.client_id or not self.client_secret:
+
+            except Exception as e:
+                logger.error(f"Error getting Spotify access token: {e}")
                 return None
-            
-            # Request new token
-            auth_url = 'https://accounts.spotify.com/api/token'
-            
-            # Encode client credentials
-            client_creds = f"{self.client_id}:{self.client_secret}"
-            client_creds_b64 = base64.b64encode(client_creds.encode()).decode()
-            
-            headers = {
-                'Authorization': f'Basic {client_creds_b64}',
-                'Content-Type': 'application/x-www-form-urlencoded'
-            }
-            
-            data = {
-                'grant_type': 'client_credentials'
-            }
-            
-            response = requests.post(auth_url, headers=headers, data=data, timeout=SPOTIFY_TIMEOUT)
-            response.raise_for_status()
-            
-            token_data = response.json()
-            self.access_token = token_data['access_token']
-            expires_in = token_data.get('expires_in', 3600)
-            self.token_expires_at = current_time + expires_in - 60  # 60s buffer
-            
-            logger.info("Spotify access token obtained")
-            return self.access_token
-            
-        except Exception as e:
-            logger.error(f"Error getting Spotify access token: {e}")
-            return None
 
     def _make_request(self, endpoint, params=None):
         """Make authenticated request to Spotify API."""
@@ -139,15 +136,14 @@ class SimplifiedSpotifyIntegration:
             }
             
             url = f'https://api.spotify.com/v1/{endpoint}'
-            response = requests.get(url, headers=headers, params=params or {}, timeout=SPOTIFY_TIMEOUT)
+            response = self._session.get(url, headers=headers, params=params or {}, timeout=SPOTIFY_TIMEOUT)
             
             if response.status_code == 401:
-                # Token expired, try to refresh
-                self.access_token = None
-                token = self._get_access_token()
+                # Token expired, force refresh under lock
+                token = self._get_access_token(force_refresh=True)
                 if token:
                     headers['Authorization'] = f'Bearer {token}'
-                    response = requests.get(url, headers=headers, params=params or {}, timeout=SPOTIFY_TIMEOUT)
+                    response = self._session.get(url, headers=headers, params=params or {}, timeout=SPOTIFY_TIMEOUT)
             
             response.raise_for_status()
             return response.json()
@@ -202,13 +198,21 @@ class SimplifiedSpotifyIntegration:
                     queries.append(f'track:"{simplified_original}"')
 
             # Then try normalized versions
+            simplified_title = self._simplify_track_title(track_title)
             queries.extend([
                 f'artist:"{artist_name}" track:"{track_title}"',  # Exact match with normalized
-                f'artist:"{artist_name}" track:"{self._simplify_track_title(track_title)}"',  # Simplified title
-                f'artist:"{artist_name}" {self._simplify_track_title(track_title)}',  # Less strict
-                f'track:"{self._simplify_track_title(track_title)}"'  # Title-only search (for collaborative tracks)
+                f'artist:"{artist_name}" track:"{simplified_title}"',  # Simplified title
+                f'artist:"{artist_name}" {simplified_title}',  # Less strict
+                f'track:"{simplified_title}"'  # Title-only search (for collaborative tracks)
             ])
+
+            # Deduplicate queries while preserving order
+            queries = list(dict.fromkeys(queries))
             
+            # Fail fast if we cannot obtain a Spotify access token
+            if not self._get_access_token():
+                return None
+
             for query_idx, query in enumerate(queries):
                 logger.info(f"Trying Spotify query: {query}")
                 params = {

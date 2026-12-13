@@ -15,7 +15,7 @@
             </div>
             <div class="header-right">
                 <span class="version-badge">v2.1</span>
-                <button class="icon-btn" id="clearCacheBtn" title="Clear Cache">
+                <button class="icon-btn" id="clearCacheBtn" title="Clear Cache" aria-label="Clear Cache">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M3 6h18"></path>
                         <path d="M8 6v12a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V6m-3-3h6m0 0h1a1 1 0 0 1 1 1v1H3V4a1 1 0 0 1 1-1h1"></path>
@@ -23,18 +23,18 @@
                         <line x1="14" y1="11" x2="14" y2="17"></line>
                     </svg>
                 </button>
-                <button class="icon-btn" id="alwaysOnTopBtn" title="Always on Top">
+                <button class="icon-btn" id="alwaysOnTopBtn" title="Always on Top" aria-label="Always on Top">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M6 3l12 12m-4-10l2 2-8 8-2-2 8-8z"></path>
                     </svg>
                 </button>
-                <button class="icon-btn" id="settingsBtn" title="Settings">
+                <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="12" cy="12" r="3"></circle>
                         <path d="M12 1v6m0 6v6M4.22 4.22l4.24 4.24m2.98 2.98l4.24 4.24M1 12h6m6 0h6M4.22 19.78l4.24-4.24m2.98-2.98l4.24-4.24M19.78 19.78l-4.24-4.24m-2.98-2.98l-4.24-4.24"></path>
                     </svg>
                 </button>
-                <button class="icon-btn" id="helpBtn" title="Help">
+                <button class="icon-btn" id="helpBtn" title="Help" aria-label="Help">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="12" cy="12" r="10"></circle>
                         <path d="M12 16v-4M12 8h.01"></path>
@@ -49,7 +49,7 @@
             <div class="left-panel">
                 <div class="panel-section">
                     <h2 class="section-title">Files</h2>
-                    <div class="drop-zone" id="dropZone">
+                    <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="Drag and drop audio files here or click to browse">
                         <div class="drop-icon">📤</div>
                         <p>Drag & Drop Files Here</p>
                         <small>or click to browse</small>
@@ -68,7 +68,6 @@
                 <div class="panel-section">
                     <div class="button-group-vertical">
                         <button class="btn-primary" id="startProcessBtn">Start Processing</button>
-                        <button class="btn-secondary" id="pauseProcessBtn" disabled>Pause</button>
                         <button class="btn-danger" id="cancelProcessBtn" disabled>Cancel</button>
                     </div>
                 </div>
@@ -81,7 +80,7 @@
                     <h2 class="section-title">Update Fields</h2>
 
                     <!-- Dancehall/Reggae Mode -->
-                    <div style="margin-bottom: 16px; padding: 12px; background-color: #2a2a2a; border-radius: 6px; border-left: 3px solid #ff6b35;">
+                    <div id="riddimModeBox" style="margin-bottom: 16px; padding: 12px; background-color: #2a2a2a; border-radius: 6px; border-left: 3px solid #ff6b35;">
                         <p style="margin: 0 0 10px 0; font-size: 0.9em; color: #ccc; font-weight: 500;">🎵 Dancehall/Reggae Mode</p>
                         <label class="checkbox">
                             <input type="checkbox" id="isDancehallCheckbox">
@@ -208,46 +207,27 @@
 
         <!-- Footer -->
         <footer class="footer">
-            <p>&copy; 2025 Metadata Updater by DJ Z-Rex. All rights reserved.</p>
+            <p>&copy; 2026 Metadata Updater by DJ Z-Rex. All rights reserved.</p>
         </footer>
     </div>
 
     <!-- Settings Modal -->
-    <div class="modal" id="settingsModal">
+    <div class="modal" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
         <div class="modal-content">
             <div class="modal-header">
-                <h2>Settings</h2>
-                <button class="modal-close" id="closeSettingsModal">&times;</button>
+                <h2 id="settingsModalTitle">Settings</h2>
+                <button class="modal-close" id="closeSettingsModal" aria-label="Close Settings">&times;</button>
             </div>
             <div class="modal-body">
                 <div class="setting-group">
-                    <label>Preferred Metadata Source</label>
-                    <select id="metadataSourceSelect" class="select-input">
-                        <option value="spotify">Spotify</option>
-                        <option value="musicbrainz">MusicBrainz</option>
-                        <option value="auto">Auto (Spotify then MusicBrainz)</option>
-                    </select>
-                </div>
-                <div class="setting-group">
-                    <label>Max Filename Length</label>
-                    <input type="number" id="maxFilenameInput" class="text-input" min="50" max="255">
-                </div>
-                <div class="setting-group">
-                    <label class="checkbox">
-                        <input type="checkbox" id="enableLLMCheckbox">
-                        <span>Use AI for Genre Detection</span>
-                    </label>
-                </div>
-                <hr style="margin: 20px 0; border: none; border-top: 1px solid #ddd;">
-                <div class="setting-group">
-                    <label>🎧 Serato DJ Library Path <span style="color: #999; font-size: 0.9em;">(optional)</span></label>
-                    <p style="color: #666; font-size: 0.85em; margin: 8px 0;">Set the path to your Serato music library to enable drag-and-drop from Serato DJ (e.g., external drive mount point)</p>
+                    <label for="seratoLibraryInput">🎧 Serato DJ Library Path <span style="color: #94a3b8; font-size: 0.9em;">(optional)</span></label>
+                    <p style="color: #94a3b8; font-size: 0.85em; margin: 8px 0;">Set the path to your Serato music library to enable drag-and-drop from Serato DJ (e.g., external drive mount point)</p>
                     <div style="display: flex; gap: 8px;">
                         <input type="text" id="seratoLibraryInput" class="text-input" placeholder="/path/to/serato/library" style="flex: 1;">
                         <button class="btn-sm" id="browseSeratoBtn">Browse</button>
                         <button class="btn-sm" id="clearSeratoBtn">Clear</button>
                     </div>
-                    <div id="seratoPathStatus" style="color: #666; font-size: 0.85em; margin-top: 8px;"></div>
+                    <div id="seratoPathStatus" style="color: #94a3b8; font-size: 0.85em; margin-top: 8px;"></div>
                 </div>
              </div>
             <div class="modal-footer">
@@ -258,18 +238,18 @@
     </div>
 
     <!-- Help Modal -->
-    <div class="modal" id="helpModal">
+    <div class="modal" id="helpModal" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
         <div class="modal-content">
             <div class="modal-header">
-                <h2>Help & Documentation</h2>
-                <button class="modal-close" id="closeHelpModal">&times;</button>
+                <h2 id="helpModalTitle">Help & Documentation</h2>
+                <button class="modal-close" id="closeHelpModal" aria-label="Close Help">&times;</button>
             </div>
             <div class="modal-body help-body">
                 <div class="help-section">
                     <h3>Getting Started</h3>
                     <p>1. Drag and drop audio files (MP3, M4A) into the file area</p>
                     <p>2. Select which metadata fields you want to update</p>
-                    <p>3. Click "Start" to begin processing</p>
+                    <p>3. Click "Start Processing" to begin processing</p>
                 </div>
                 <div class="help-section">
                     <h3>Supported Formats</h3>
@@ -281,18 +261,18 @@
                 </div>
                 <div class="help-section">
                     <h3>AI Genre Detection</h3>
-                    <p>When enabled, the app uses AI to detect additional subgenres.</p>
+                    <p>When OPENROUTER_API_KEY is configured in .env, the app uses AI to detect additional subgenres.</p>
                 </div>
             </div>
         </div>
     </div>
 
     <!-- Error Modal -->
-    <div class="modal" id="errorModal">
+    <div class="modal" id="errorModal" role="dialog" aria-modal="true" aria-labelledby="errorModalTitle">
         <div class="modal-content">
             <div class="modal-header">
-                <h2>Error</h2>
-                <button class="modal-close" id="closeErrorModal">&times;</button>
+                <h2 id="errorModalTitle">Error</h2>
+                <button class="modal-close" id="closeErrorModal" aria-label="Close Error">&times;</button>
             </div>
             <div class="modal-body">
                 <p id="errorMessage">An error occurred</p>
@@ -304,11 +284,11 @@
     </div>
 
     <!-- Success Modal -->
-    <div class="modal" id="successModal">
+    <div class="modal" id="successModal" role="dialog" aria-modal="true" aria-labelledby="successModalTitle">
         <div class="modal-content">
             <div class="modal-header">
-                <h2>Success</h2>
-                <button class="modal-close" id="closeSuccessModal">&times;</button>
+                <h2 id="successModalTitle">Success</h2>
+                <button class="modal-close" id="closeSuccessModal" aria-label="Close Success">&times;</button>
             </div>
             <div class="modal-body">
                 <p id="successMessage">Operation completed successfully</p>
@@ -320,11 +300,11 @@
     </div>
 
     <!-- Confirmation Modal -->
-    <div class="modal" id="confirmationModal">
+    <div class="modal" id="confirmationModal" role="dialog" aria-modal="true" aria-labelledby="confirmationTitle">
         <div class="modal-content">
             <div class="modal-header">
                 <h2 id="confirmationTitle">Confirm Action</h2>
-                <button class="modal-close" id="closeConfirmationModal">&times;</button>
+                <button class="modal-close" id="closeConfirmationModal" aria-label="Close Confirmation">&times;</button>
             </div>
             <div class="modal-body">
                 <p id="confirmationMessage">Are you sure?</p>
@@ -337,11 +317,11 @@
     </div>
 
     <!-- Candidate Review Modal (for metadata conflicts) -->
-    <div class="modal" id="candidateReviewModal">
+    <div class="modal" id="candidateReviewModal" role="dialog" aria-modal="true" aria-labelledby="reviewModalTitle">
         <div class="modal-content" style="max-width: 800px;">
             <div class="modal-header">
-                <h2>⚠️ Review Metadata</h2>
-                <button class="modal-close" id="closeCandidateReviewModal">&times;</button>
+                <h2 id="reviewModalTitle">⚠️ Review Metadata</h2>
+                <button class="modal-close" id="closeCandidateReviewModal" aria-label="Skip and Close Review">&times;</button>
             </div>
             <div class="modal-body">
                 <p style="margin-bottom: 16px; color: #999;">Spotify and MusicBrainz returned different information. Please select the correct version:</p>

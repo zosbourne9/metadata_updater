@@ -40,7 +40,8 @@ export function handleSelectAll(checked) {
 export function updateStartButton() {
     const startBtn = document.getElementById('startProcessBtn');
     const hasFiles = appState.selectedFiles.length > 0;
-    const hasFields = Object.values(appState.selectedFields).some(v => v);
+    const riddimModeActive = appState.riddimMode.isDancehall || appState.riddimMode.isReggae;
+    const hasFields = riddimModeActive || Object.values(appState.selectedFields).some(v => v);
     startBtn.disabled = !hasFiles || !hasFields || appState.processing;
 }
 
@@ -49,7 +50,7 @@ export function updateStartButton() {
  */
 export function updateRiddimModeUI() {
     const riddimMode = appState.riddimMode.isDancehall || appState.riddimMode.isReggae;
-    const otherCheckboxes = ['artistCheckbox', 'albumCheckbox', 'genreCheckbox', 'yearCheckbox', 'subgenreCheckbox', 'ratingCheckbox'];
+    const otherCheckboxes = ['selectAllCheckbox', 'artistCheckbox', 'albumCheckbox', 'genreCheckbox', 'yearCheckbox', 'subgenreCheckbox', 'ratingCheckbox'];
 
     // Disable other search-related checkboxes when riddim mode is active
     otherCheckboxes.forEach(id => {
@@ -63,11 +64,14 @@ export function updateRiddimModeUI() {
     });
 
     // Update visual feedback
-    const riddimSection = document.querySelector('[style*="border-left: 3px solid #ff6b35"]');
+    const riddimSection = document.getElementById('riddimModeBox');
     if (riddimSection) {
         riddimSection.style.opacity = riddimMode ? '1' : '0.7';
         riddimSection.style.backgroundColor = riddimMode ? '#2a3a2a' : '#2a2a2a';
     }
+
+    // Keep appState.selectedFields and Start button in sync
+    updateSelectedFields();
 }
 
 /**

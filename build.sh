@@ -46,7 +46,7 @@ if ! command -v pyinstaller &> /dev/null; then
     exit 1
 fi
 
-if ! command -v python3 &> /dev/null; then
+if ! command -v python3 &> /dev/null && ! command -v python &> /dev/null; then
     echo "Error: Python 3 is not installed"
     exit 1
 fi
@@ -68,6 +68,8 @@ echo ""
 echo "To run the application:"
 if [ "$PLATFORM" == "Darwin" ]; then
     echo "  open dist/Metadata\\ Updater.app"
+elif [[ "$PLATFORM" == MINGW* || "$PLATFORM" == MSYS* || "$PLATFORM" == CYGWIN* ]]; then
+    echo "  \"dist/Metadata Updater.exe\""
 else
     echo "  ./dist/Metadata\\ Updater"
 fi

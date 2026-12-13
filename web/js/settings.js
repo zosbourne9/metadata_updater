@@ -20,9 +20,6 @@ export async function initSettingsModal() {
     // Load current settings
     const settings = await callAPI('get_settings');
     if (settings.success) {
-        document.getElementById('metadataSourceSelect').value = settings.metadata_source;
-        document.getElementById('maxFilenameInput').value = settings.max_filename_length;
-        document.getElementById('enableLLMCheckbox').checked = settings.use_ai_genre_detection;
         if (settings.serato_library_path) {
             document.getElementById('seratoLibraryInput').value = settings.serato_library_path;
             seratoPathStatus.textContent = '✓ Path set';
@@ -59,28 +56,22 @@ export async function initSettingsModal() {
 
     saveSettingsBtn.addEventListener('click', async () => {
         const seratoPath = document.getElementById('seratoLibraryInput').value.trim();
-        if (seratoPath) {
-            const result = await callAPI('set_serato_library_path', seratoPath);
-            if (!result.success) {
-                showError('Invalid Serato path: ' + result.message);
-                return;
-            }
-            seratoPathStatus.textContent = '✓ ' + result.message;
-            seratoPathStatus.style.color = '#27ae60';
+        const result = await callAPI('set_serato_library_path', seratoPath);
+        if (!result.success) {
+            showError('Invalid Serato path: ' + result.message);
+            return;
         }
+        seratoPathStatus.textContent = seratoPath ? ('✓ ' + result.message) : 'Path cleared';
+        seratoPathStatus.style.color = seratoPath ? '#27ae60' : '#94a3b8';
 
-        // Serato path is automatically saved when set via set_serato_library_path
-        // Other settings are currently read-only placeholders for future functionality
         showSuccess('Settings saved successfully');
         hideModal('settingsModal');
     });
 
     resetSettingsBtn.addEventListener('click', () => {
-        document.getElementById('metadataSourceSelect').value = 'auto';
-        document.getElementById('maxFilenameInput').value = 200;
-        document.getElementById('enableLLMCheckbox').checked = true;
         document.getElementById('seratoLibraryInput').value = '';
-        seratoPathStatus.textContent = '';
+        seratoPathStatus.textContent = 'Click Save to clear path';
+        seratoPathStatus.style.color = '#94a3b8';
     });
 }
 

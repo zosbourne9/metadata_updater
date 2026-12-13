@@ -53,6 +53,13 @@ python main.py
 3. Click **Start Processing** and monitor progress
 4. Review any ambiguous matches when prompted
 
+## Testing
+
+```bash
+pip install pytest   # if not already installed
+pytest
+```
+
 ## Building an executable
 
 ```bash

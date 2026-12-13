@@ -1,10 +1,11 @@
 # AGENTS.md
 
-Desktop app (Python 3.12+, pywebview) that auto-updates audio metadata (MP3/M4A) from Spotify, MusicBrainz, and OpenRouter AI genre detection. No pytest, lint, typecheck, or CI config exists — verification is manual (launch the app and smoke test; see CONTRIBUTING.md).
+Desktop app (Python 3.12+, pywebview) that auto-updates audio metadata (MP3/M4A) from Spotify, MusicBrainz, and OpenRouter AI genre detection. Unit tests run with `pytest` (`pytest.ini` configures `pythonpath = src` and `testpaths = tests`); full UI verification is manual (launch the app and smoke test; see CONTRIBUTING.md).
 
-## Run / Build
+## Run / Test / Build
 
-- Install deps from `requirements_webview.txt` into `.venv` (light install — heavy ML deps were removed).
+- Install deps from `requirements_webview.txt` into `.venv` (uses `rapidfuzz`, light install).
+- Run tests: `pytest` (install `pytest` in `.venv` if needed).
 - Run the app: `cd src && python main.py` (SETUP.md's documented entrypoint).
 - Build executable: `bash build.sh` → runs PyInstaller with `build_pywebview.spec`; output in `dist/`.
 - New data files (web/, config/, assets/) must be added to the `datas` list in `build_pywebview.spec` or they will be missing from the bundle.
@@ -28,6 +29,6 @@ Desktop app (Python 3.12+, pywebview) that auto-updates audio metadata (MP3/M4A)
 ## Gotchas
 
 - `SETUP.md` may lag the code — trust the code and CONTRIBUTING.md.
-- Debug logging: set `ENABLE_DEBUG_LOGGING = True` in `src/main.py`; logs write to `docs/metadata_updater_debug.txt` and `docs/search_debug.log` (both gitignored).
-- App version string (`"2.1"`) is duplicated in `src/metadata_updater_webview.py` and `src/api.py` — update both if bumping.
+- Debug logging: set `ENABLE_DEBUG_LOGGING = True` in `src/main.py` (or `ENABLE_SEARCH_DEBUG_LOG=1` for `search_debug.log` only); logs write to `docs/` in dev or `CACHE_DIR` in frozen builds.
+- App version string (`"2.1"`) is duplicated in `src/metadata_updater_webview.py`, `src/api.py`, and `web/index.html` — update all three if bumping.
 - Cache location: `~/.metadata_updater` (Windows) / `~/Library/Application Support/Metadata Updater` (macOS), set as `CACHE_DIR` in `main.py`.

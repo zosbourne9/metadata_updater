@@ -36,7 +36,7 @@ export async function startProcessing() {
 
     // Clear results table
     const tableBody = document.getElementById('resultsTableBody');
-    tableBody.innerHTML = '<tr class="no-results"><td colspan="7" class="placeholder">Processing...</td></tr>';
+    tableBody.innerHTML = '<tr class="no-results"><td colspan="8" class="placeholder">Processing...</td></tr>';
 
     updateProcessingUI();
 
@@ -69,12 +69,9 @@ export async function cancelProcessing() {
  * Update processing UI elements
  */
 export function updateProcessingUI() {
-    const startBtn = document.getElementById('startProcessBtn');
-    const pauseBtn = document.getElementById('pauseProcessBtn');
     const cancelBtn = document.getElementById('cancelProcessBtn');
 
-    startBtn.disabled = appState.processing || appState.selectedFiles.length === 0;
-    pauseBtn.disabled = !appState.processing;
+    updateStartButton();
     cancelBtn.disabled = !appState.processing;
 
     // Update stats display
@@ -159,7 +156,7 @@ window.onProcessingFinished = function (processedFilesMetadata) {
             const statusClass = file.success ? 'status-success' : 'status-error';
             const statusText = file.success ? 'Success' : 'Error';
             const metadata = file.metadata || {};
-            const filePath = file.file_path || '';
+            const filePath = file.file_path || file.path || '';
 
             return `
                 <tr data-file-path="${escapeHtml(filePath)}">

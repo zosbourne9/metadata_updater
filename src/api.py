@@ -25,10 +25,11 @@ class MetadataUpdaterAPI:
         self.metadata_updater = None
         self.processing_thread = None
         self.processing_active = False
-        self.callbacks = {}
         self.processed_files_metadata = []  # Store metadata for completed files
         self._view: Optional[Any] = None
         self._always_on_top = False
+        self._drag_drop_registered = False
+        self._drag_drop_lock = threading.Lock()
 
         # Initialize settings manager to load cached preferences
         self.settings_manager = SettingsManager()
@@ -66,7 +67,7 @@ class MetadataUpdaterAPI:
                 'message': f'Failed to initialize: {str(e)}'
             }
     
-    def add_files(self, file_paths: List[str]) -> Dict[str, Any]:
+    def add_files(self, file_paths: List[str], append: bool = False) -> Dict[str, Any]:
         """Add files to the processing queue
         
         Accepts:
@@ -83,11 +84,11 @@ class MetadataUpdaterAPI:
             valid_files = []
             
             for file_path in file_paths:
-                if not file_path.lower().endswith(supported_formats):
+                if not isinstance(file_path, str) or not file_path.lower().endswith(supported_formats):
                     continue
                 
-                # Check if it's already a full path
-                if Path(file_path).exists():
+                # Check if it's already a full path to an existing file
+                if Path(file_path).is_file():
                     valid_files.append(file_path)
                 else:
                     # Try to resolve as Serato filename
@@ -108,9 +109,14 @@ class MetadataUpdaterAPI:
                     'message': 'No files found. Please set Serato library path or check file paths.'
                 }
              
-            # Replace selected files with new ones (don't append)
-            # When user drags or selects new files, they're replacing the previous selection
-            self.metadata_updater.selected_files = valid_files
+            if append:
+                existing = set(self.metadata_updater.selected_files)
+                for f in valid_files:
+                    if f not in existing:
+                        self.metadata_updater.selected_files.append(f)
+                        existing.add(f)
+            else:
+                self.metadata_updater.selected_files = valid_files
             
             return {
                 'success': True,
@@ -460,6 +466,12 @@ class MetadataUpdaterAPI:
         if not filename:
             return None
 
+        # Strip any directory components to prevent path traversal or glob injection
+        target_name = Path(filename).name
+        if not target_name:
+            return None
+        target_name_lower = target_name.lower()
+
         search_paths = []
         added_paths = set()  # Track to avoid duplicates
 
@@ -514,27 +526,28 @@ class MetadataUpdaterAPI:
         add_search_path(Path.cwd())
 
         try:
-            # Try each search path
+            # Try each search path without passing untrusted input as a glob pattern
             for lib_path in search_paths:
                 if not lib_path.exists():
                     continue
 
                 logger.info(f"  Searching in: {lib_path}")
 
-                # Try exact filename match
-                for audio_file in lib_path.rglob(filename):
-                    if audio_file.is_file():
+                case_insensitive_match = None
+                for audio_file in lib_path.rglob('*'):
+                    if not audio_file.is_file():
+                        continue
+                    if audio_file.name == target_name:
                         logger.info(f"  ✓ Found at: {audio_file}")
                         return str(audio_file)
+                    if case_insensitive_match is None and audio_file.name.lower() == target_name_lower:
+                        case_insensitive_match = str(audio_file)
 
-                # If exact filename not found, try case-insensitive search
-                filename_lower = filename.lower()
-                for audio_file in lib_path.rglob('*'):
-                    if audio_file.is_file() and audio_file.name.lower() == filename_lower:
-                        logger.info(f"  ✓ Found (case-insensitive) at: {audio_file}")
-                        return str(audio_file)
+                if case_insensitive_match:
+                    logger.info(f"  ✓ Found (case-insensitive) at: {case_insensitive_match}")
+                    return case_insensitive_match
         except Exception as e:
-            logger.error(f"Error resolving Serato filename '{filename}': {e}")
+            logger.error(f"Error resolving Serato filename '{target_name}': {e}")
 
         return None
 
@@ -572,6 +585,14 @@ class MetadataUpdaterAPI:
                         search_order.append((volume, 'external'))
             except Exception:
                 pass
+        elif os.name == 'nt':
+            import string
+            for letter in string.ascii_uppercase:
+                if letter == 'C':
+                    continue
+                drive = Path(f"{letter}:\\")
+                if drive.exists():
+                    search_order.append((drive, 'external'))
 
         logger.info("🔍 Auto-detecting Serato database(s)...")
         logger.info(f"Searching in: {len(search_order)} locations")
@@ -633,23 +654,21 @@ class MetadataUpdaterAPI:
     
     def _on_status(self, status: str):
         """Handle status updates"""
-        escaped_status = status.replace("'", "\\'") if status is not None else ''
-        self._safe_eval(f"window.onStatusUpdate('{escaped_status}')")
+        self._safe_eval(f"window.onStatusUpdate({json.dumps(status or '')})")
     
     def _on_current_file(self, filename: str):
         """Handle current file updates"""
-        escaped_filename = filename.replace("'", "\\'") if filename is not None else ''
-        self._safe_eval(f"window.onCurrentFileUpdate('{escaped_filename}')")
+        self._safe_eval(f"window.onCurrentFileUpdate({json.dumps(filename or '')})")
     
     def _on_file_completed(self, index: int, successful: int, errors: int, file_path: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None, current_success: bool = True):
         """Handle file completion updates"""
         # Store metadata for completed file
         if file_path is not None:
-            import os
             try:
                 self.processed_files_metadata.append({
                     'filename': os.path.basename(file_path),
                     'path': file_path,
+                    'file_path': file_path,
                     'success': current_success,
                     'metadata': metadata
                 })
@@ -660,8 +679,7 @@ class MetadataUpdaterAPI:
     
     def _on_error(self, error: str):
         """Handle errors"""
-        escaped_error = error.replace("'", "\\'") if error is not None else ''
-        self._safe_eval(f"window.onProcessingError('{escaped_error}')")
+        self._safe_eval(f"window.onProcessingError({json.dumps(error or '')})")
     
     def _request_user_attention(self):
         """Request user attention (e.g., bounce dock icon on macOS)"""
@@ -682,24 +700,16 @@ class MetadataUpdaterAPI:
     def _on_review_needed(self, file_path: str, candidates: List[Dict[str, Any]], best_match: Dict[str, Any]):
         """Handle manual review request when metadata sources differ"""
         try:
-            import json
-            
             # Request user attention (bounce dock icon on macOS)
             self._request_user_attention()
 
-            # Prepare candidates for JSON serialization
+            # Prepare arguments for safe JSON serialization
+            file_path_json = json.dumps(file_path)
             candidates_json = json.dumps(candidates)
             best_match_json = json.dumps(best_match)
 
-            logger.info(f"DEBUG _on_review_needed: candidates_json={candidates_json}")
-            logger.info(f"DEBUG _on_review_needed: best_match_json={best_match_json[:200]}...")
-
-            # Escape file path for JavaScript
-            escaped_path = file_path.replace("'", "\\'")
-
-            # Call frontend to show review modal
-            logger.info(f"DEBUG _on_review_needed: Calling window.onReviewNeeded with {len(candidates)} candidates")
-            self._safe_eval(f"window.onReviewNeeded('{escaped_path}', {candidates_json}, {best_match_json})")
+            logger.debug(f"_on_review_needed: Calling window.onReviewNeeded with {len(candidates)} candidates")
+            self._safe_eval(f"window.onReviewNeeded({file_path_json}, {candidates_json}, {best_match_json})")
         except Exception as e:
             logger.error(f"Error handling review needed: {e}")
             import traceback
@@ -708,13 +718,9 @@ class MetadataUpdaterAPI:
     def _on_finished(self):
         """Handle processing finished"""
         self.processing_active = False
-        import json
         try:
-            logger.info(f"DEBUG: Sending {len(self.processed_files_metadata)} files to frontend")
-            logger.info(f"DEBUG: Metadata: {self.processed_files_metadata}")
+            logger.debug(f"Sending {len(self.processed_files_metadata)} files to frontend")
             metadata_json = json.dumps(self.processed_files_metadata)
-            # Send processed files metadata to frontend safely
-            # Use the safe eval helper which logs errors instead of raising
             self._safe_eval(f"window.onProcessingFinished({metadata_json})")
         except Exception as e:
             logger.error(f"Error serializing processed files metadata: {e}")
@@ -743,6 +749,18 @@ class MetadataUpdaterAPI:
     
     def _setup_drag_drop(self):
         """Set up drag-and-drop handler with full file path support and debugging"""
+        with self._drag_drop_lock:
+            if self._drag_drop_registered:
+                return
+            if not hasattr(self, '_view') or not self._view:
+                logger.info("View not set; deferring drag-and-drop setup")
+                return
+            if not hasattr(self._view, 'dom'):
+                logger.info("View DOM not ready; deferring drag-and-drop setup")
+                return
+            # Claim registration before attaching so concurrent callers exit immediately
+            self._drag_drop_registered = True
+
         try:
             from webview.dom import DOMEventHandler
 
@@ -856,18 +874,11 @@ class MetadataUpdaterAPI:
                     import traceback
                     traceback.print_exc()
 
-            # Bind the drop event handler only if view and DOM are ready
-            if not hasattr(self, '_view') or not self._view:
-                logger.info("View not set; deferring drag-and-drop setup")
-                return
-
-            if not hasattr(self._view, 'dom'):
-                logger.info("View DOM not ready; deferring drag-and-drop setup")
-                return
-
             self._view.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
             logger.info("Drag-and-drop handler registered successfully")
         except Exception as e:
+            with self._drag_drop_lock:
+                self._drag_drop_registered = False
             logger.error(f"Error setting up drag-and-drop: {e}")
             import traceback
             traceback.print_exc()
@@ -914,8 +925,8 @@ class MetadataUpdaterAPI:
             )
   
             if result:
-                # create_file_dialog returns a list, get first item
-                return result[0] if isinstance(result, list) else result
+                # create_file_dialog returns a list or tuple depending on platform
+                return result[0] if isinstance(result, (list, tuple)) else result
             return None
         except Exception as e:
             logger.error(f"Error in choose_folder: {e}")
@@ -950,19 +961,28 @@ class MetadataUpdaterAPI:
 
     def save_edited_metadata(self, file_path: str, field: str, value: str) -> Dict[str, Any]:
         """Save manually edited metadata back to the file"""
+        allowed_fields = {'artist', 'album', 'genre', 'year', 'rating', 'comments', 'subgenres'}
         try:
             if not self.metadata_updater:
                 return {'success': False, 'message': 'App not initialized'}
 
-            # Map 'comments' to what AudioUtilities expects if needed
-            metadata_field = field
-            if field == 'comments':
-                metadata_field = 'comments'
-            
+            if field not in allowed_fields:
+                return {'success': False, 'message': f'Unsupported metadata field: {field}'}
+
+            known_paths = set(self.metadata_updater.selected_files or [])
+            known_paths.update(
+                item.get('path') for item in self.processed_files_metadata if item.get('path')
+            )
+            norm_target = os.path.normpath(file_path)
+            if not any(os.path.normpath(p) == norm_target for p in known_paths):
+                return {'success': False, 'message': 'File path is not in the current session'}
+
             audio = self.metadata_updater.utility_tools.load_audio_file(file_path)
             if audio:
-                self.metadata_updater.utility_tools.set_metadata(audio, {metadata_field: value}, file_path)
-                return {'success': True}
+                ok = self.metadata_updater.utility_tools.set_metadata(audio, {field: value}, file_path)
+                if ok:
+                    return {'success': True}
+                return {'success': False, 'message': 'Failed to write metadata to file'}
             return {'success': False, 'message': 'Could not load file'}
         except Exception as e:
             return {'success': False, 'message': str(e)}

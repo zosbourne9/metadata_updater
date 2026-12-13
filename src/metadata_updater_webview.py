@@ -4,46 +4,43 @@ Refactored to not depend on PyQt6 UI components
 """
 
 import os
+import re
 import time
 import threading
-import platform
-import certifi
-import urllib3
 import logging
 import collections
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from threading import Thread
 from integration_helper import SimplifiedMetadataIntegration
-from artist_normalizer import ArtistNormalizer
 from audio_utilities import AudioUtilities
-from constants import OPENROUTER_API_KEY, MAX_FILENAME_LENGTH
-from genre_finder import GenreFinder
-from genre_patterns import update_genre_patterns
 from unified_cache_manager import UnifiedCacheManager
 
 logger = logging.getLogger(__name__)
 
-# Setup search debug logger
-def setup_search_logger():
-    """Setup a dedicated logger for search debugging."""
-    docs_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'docs')
-    os.makedirs(docs_dir, exist_ok=True)
-    log_file = os.path.join(docs_dir, 'search_debug.log')
 
+def setup_search_logger(enable_file: bool = False):
+    """Setup a dedicated logger for search debugging (file output opt-in)."""
     search_logger = logging.getLogger('search_debug')
     search_logger.setLevel(logging.DEBUG)
-
-    # Clear existing handlers
     search_logger.handlers = []
 
-    # Create file handler
-    handler = logging.FileHandler(log_file, mode='w')
-    handler.setLevel(logging.DEBUG)
-    formatter = logging.Formatter('%(asctime)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
-    handler.setFormatter(formatter)
-    search_logger.addHandler(handler)
+    if enable_file or os.environ.get('ENABLE_SEARCH_DEBUG_LOG', '').lower() in ('1', 'true', 'yes'):
+        try:
+            log_dir = os.environ.get('CACHE_DIR') or os.path.join(os.path.dirname(os.path.dirname(__file__)), 'docs')
+            os.makedirs(log_dir, exist_ok=True)
+            log_file = os.path.join(log_dir, 'search_debug.log')
+            handler = logging.FileHandler(log_file, mode='w', encoding='utf-8')
+            handler.setLevel(logging.DEBUG)
+            formatter = logging.Formatter('%(asctime)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+            handler.setFormatter(formatter)
+            search_logger.addHandler(handler)
+            return search_logger
+        except OSError as e:
+            logger.warning(f"Could not initialize search_debug.log: {e}")
 
+    search_logger.addHandler(logging.NullHandler())
     return search_logger
+
 
 SEARCH_LOGGER = setup_search_logger()
 
@@ -179,24 +176,33 @@ class ProcessingPool(Thread):
     def requeue_reviewed_file(self, file_path, selected_metadata):
         """Re-queue a file that has been reviewed by the user."""
         with self.review_lock:
+            if selected_metadata:
+                # Append to work_queue BEFORE removing from review_queue under lock
+                # to prevent TOCTOU race where run() sees both queues empty and exits.
+                self.work_queue.append((file_path, selected_metadata))
             if file_path in self.review_queue:
                 del self.review_queue[file_path]
-        
+
         if selected_metadata:
-            # Add back to work queue as a tuple (file_path, metadata)
-            self.work_queue.append((file_path, selected_metadata))
             logger.info(f"Re-queued file for writing: {os.path.basename(file_path)}")
         else:
-            # User skipped or cancelled - count as finished but no success
+            # User skipped or cancelled - count as finished with error/skip
             with self.counter_lock:
                 self.processed_count += 1
                 self.error_files += 1
                 self.metadata_updater.unfound_files.append(file_path)
-                
-                # Emit updates
-                progress = int((self.processed_count / self.total_files) * 100)
+
+                progress = int((self.processed_count / max(1, self.total_files)) * 100)
                 self._emit(self.on_progress, min(progress, 100))
-                self._emit(self.on_file_completed, self.processed_count, self.successful_files, self.error_files, file_path, None)
+                self._emit(
+                    self.on_file_completed,
+                    self.processed_count,
+                    self.successful_files,
+                    self.error_files,
+                    file_path,
+                    None,
+                    False,
+                )
                 self._emit(self.on_status,
                     f"Processed {self.processed_count} of {self.total_files} files "
                     f"(Success: {self.successful_files}, Errors: {self.error_files})"
@@ -216,8 +222,11 @@ class ProcessingPool(Thread):
                 
                 while not self.cancel_event.is_set():
                     # Submit new work from work_queue
-                    while self.work_queue:
-                        work_item = self.work_queue.popleft()
+                    while True:
+                        with self.review_lock:
+                            if not self.work_queue:
+                                break
+                            work_item = self.work_queue.popleft()
                         if isinstance(work_item, tuple):
                             file_path, pre_selected = work_item
                         else:
@@ -227,10 +236,9 @@ class ProcessingPool(Thread):
                         futures[future] = file_path
 
                     if not futures:
-                        # No active workers. Check if we have pending reviews.
+                        # No active workers. Check both queues atomically under lock.
                         with self.review_lock:
-                            if not self.review_queue:
-                                # Everything done
+                            if not self.review_queue and not self.work_queue:
                                 break
                         
                         # Wait for user input or new work
@@ -292,12 +300,13 @@ class ProcessingPool(Thread):
             else:
                 self._emit(self.on_current_file, f"Processing: {display_name}")
 
-            # Process the file
+            # Process the file (pass already-loaded audio object to avoid reloading from disk)
             success, metadata = self.metadata_updater.update_metadata(
                 file_path, 
                 self.selected_fields, 
                 self.riddim_mode,
-                pre_selected_metadata=pre_selected
+                pre_selected_metadata=pre_selected,
+                audio=audio,
             )
 
             # Check for review needed
@@ -326,7 +335,7 @@ class ProcessingPool(Thread):
                     self.metadata_updater.unfound_files.append(file_path)
 
                 # Emit updates
-                progress = int((self.processed_count / self.total_files) * 100)
+                progress = int((self.processed_count / max(1, self.total_files)) * 100)
                 self._emit(self.on_progress, min(progress, 100))
                 self._emit(self.on_file_completed, self.processed_count, self.successful_files, self.error_files, file_path, metadata, success)
                 self._emit(self.on_status,
@@ -359,11 +368,6 @@ class MetadataUpdater:
     def __init__(self):
         logger.info("\nInitializing MetadataUpdater (webview)...")
         try:
-            http = urllib3.PoolManager(
-                cert_reqs='CERT_REQUIRED',
-                ca_certs=certifi.where()
-            )
-
             # Initialize core components
             logger.info("Starting cache initialization...")
             self.cache_manager = UnifiedCacheManager()
@@ -371,44 +375,25 @@ class MetadataUpdater:
 
             logger.info("Initializing core components...")
             self.utility_tools = AudioUtilities(status_update_callback=self._update_status)
-            self.artist_normalizer = ArtistNormalizer(api_key=OPENROUTER_API_KEY)
             logger.info("Core components initialized")
 
             # Initialize API clients with simplified integration
             logger.info("Initializing API clients...")
-            
-            # Use simplified unified integration
             self.simplified_integration = SimplifiedMetadataIntegration(
                 parent=None,
                 status_update_callback=self._update_status,
                 cache_manager=self.cache_manager
             )
-            
+
             # Maintain compatibility with existing code
             self.spotify = self.simplified_integration
             self.musicbrainz = self.simplified_integration
-            
-            self.genre_finder = GenreFinder(
-                self.spotify,
-                self.musicbrainz,
-                self.utility_tools,
-                cache_manager=self.cache_manager
-            )
-            logger.info("Genre finder initialized")
 
             # Initialize state variables
-            logger.info("Initializing state variables...")
             self.selected_files = []
             self.unfound_files = []
-            self.current_file_index = 0
-            self.cancel_requested = False
-            self.processed_files_count = 0
-            self.hour_start_time = time.time()
             self.processing_thread = None
-            self.last_search_candidates = []  # Store top candidates for review
-            self.last_search_best = None  # Store the best match for review
-            logger.info("State variables initialized")
-            
+
             logger.info("MetadataUpdater initialization complete!")
 
         except Exception as e:
@@ -457,7 +442,7 @@ class MetadataUpdater:
                     candidates.append(sp_candidate)
 
             # Add the merged result as the final candidate
-            best = merged_metadata or self.last_search_best
+            best = merged_metadata
             if best:
                 merged_candidate = best.copy()
                 merged_candidate['source'] = 'Merged (Best Match)'
@@ -477,7 +462,7 @@ class MetadataUpdater:
         return candidates
 
     
-    def update_metadata(self, file_path, selected_fields, riddim_mode=None, pre_selected_metadata=None):
+    def update_metadata(self, file_path, selected_fields, riddim_mode=None, pre_selected_metadata=None, audio=None):
         """Update metadata for a file
 
         Args:
@@ -485,10 +470,12 @@ class MetadataUpdater:
             selected_fields: Dict with field update preferences
             riddim_mode: Dict with riddim mode flags (isDancehall, isReggae)
             pre_selected_metadata: Optional pre-selected metadata to write (skips search)
+            audio: Optional pre-loaded mutagen audio object to avoid reloading from disk
         """
         try:
-            # Load the audio file
-            audio = self.utility_tools.load_audio_file(file_path)
+            # Load the audio file if not already provided
+            if audio is None:
+                audio = self.utility_tools.load_audio_file(file_path)
             if not audio:
                 logger.error(f"Could not load file: {file_path}")
                 return False, None
@@ -597,17 +584,16 @@ class MetadataUpdater:
             if selected_fields.get('rating') and 'rating' in metadata and metadata['rating'] != '':
                 filtered_metadata['rating'] = metadata['rating']
 
-            # Store the best match for candidate review if not writing pre-selected
-            if not pre_selected_metadata:
-                self.last_search_best = metadata
-
             # Check if review is needed BEFORE writing
             needs_review = metadata.get('needs_review', False) if not pre_selected_metadata else False
 
             if not needs_review:
                 # No review needed, write the metadata immediately
                 logger.info(f"Filtered metadata to write for {os.path.basename(file_path)}: {filtered_metadata}")
-                self.utility_tools.set_metadata(audio, filtered_metadata, file_path)
+                write_ok = self.utility_tools.set_metadata(audio, filtered_metadata, file_path)
+                if not write_ok:
+                    logger.error(f"Failed to write metadata to: {file_path}")
+                    return False, metadata
                 logger.info(f"Successfully updated: {file_path}")
 
                 # Rename the file to "Main Artist - Title (Version)" if requested

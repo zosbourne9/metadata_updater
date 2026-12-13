@@ -4,7 +4,9 @@
 
 import { appState } from './state.js';
 import { showNotification } from './utils.js';
-import { processNextReview, closeCandidateReviewModal } from './review.js';
+import { processNextReview, skipCurrentFile } from './review.js';
+
+let activeConfirmationCancel = null;
 
 /**
  * Show modal dialog
@@ -91,8 +93,12 @@ export function showConfirmation(title, message) {
             confirmBtn.removeEventListener('click', handleConfirm);
             cancelBtn.removeEventListener('click', handleCancel);
             closeBtn.removeEventListener('click', handleCancel);
+            if (activeConfirmationCancel === handleCancel) {
+                activeConfirmationCancel = null;
+            }
         };
 
+        activeConfirmationCancel = handleCancel;
         confirmBtn.addEventListener('click', handleConfirm);
         cancelBtn.addEventListener('click', handleCancel);
         closeBtn.addEventListener('click', handleCancel);
@@ -137,22 +143,36 @@ export function initMessageModals() {
  */
 export function setupModalOverlay() {
     const overlay = document.getElementById('modalOverlay');
+    const dismissActiveModals = () => {
+        // Resolve any pending confirmation dialog as cancelled
+        if (activeConfirmationCancel) {
+            activeConfirmationCancel();
+        }
+
+        // If the review modal is active, skip the current file so the backend doesn't hang
+        if (appState.reviewMode.active) {
+            skipCurrentFile();
+            return;
+        }
+
+        document.querySelectorAll('.modal.active').forEach(modal => {
+            modal.classList.remove('active');
+        });
+        overlay.classList.remove('active');
+        document.body.style.overflow = 'auto';
+        overlay.style.display = '';
+        overlay.style.zIndex = '';
+    };
+
     overlay.addEventListener('click', (e) => {
         if (e.target === overlay) {
-            // Close all modals
-            document.querySelectorAll('.modal.active').forEach(modal => {
-                modal.classList.remove('active');
-            });
-            overlay.classList.remove('active');
-            document.body.style.overflow = 'auto';
-            // Force reset blur and display if stuck
-            overlay.style.display = '';
-            overlay.style.zIndex = '';
+            dismissActiveModals();
+        }
+    });
 
-            // If it was the review modal being closed via overlay, we might need to reset state
-            if (appState.reviewMode.active) {
-                closeCandidateReviewModal();
-            }
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && document.querySelector('.modal.active')) {
+            dismissActiveModals();
         }
     });
 }

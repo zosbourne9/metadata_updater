@@ -4,14 +4,14 @@
 
 import { appState } from './state.js';
 import { callAPI } from './api.js';
-import { showNotification, escapeHtml } from './utils.js';
+import { escapeHtml } from './utils.js';
 import { showConfirmation, showError, showSuccess } from './modals.js';
 import { updateStartButton } from './fields.js';
 
 /**
  * Handle file selection from file dialog
  */
-export async function handleFileSelection(files) {
+export async function handleFileSelection(files, append = false) {
     // Extract file paths - for pywebview, File objects should have a path property
     // For drag-and-drop, we need to get the full path differently
     const filePaths = Array.from(files).map(file => {
@@ -26,7 +26,7 @@ export async function handleFileSelection(files) {
         return file.name;
     });
 
-    const result = await callAPI('add_files', filePaths);
+    const result = await callAPI('add_files', filePaths, append);
 
     if (result.success) {
         appState.selectedFiles = result.files;
@@ -58,11 +58,11 @@ export function updateFileDisplay() {
 
         // Update file list
         fileList.innerHTML = appState.selectedFiles.map((file, index) => {
-            const fileName = file.split('/').pop();
+            const fileName = file.split(/[\\/]/).pop();
             return `
                 <li>
                     <span class="file-name" title="${escapeHtml(file)}">${escapeHtml(fileName)}</span>
-                    <button class="file-remove-btn" onclick="window.removeFile(${index})" title="Remove file">×</button>
+                    <button class="file-remove-btn" onclick="window.removeFile(${index})" title="Remove file" aria-label="Remove file">×</button>
                 </li>
             `;
         }).join('');
@@ -116,16 +116,16 @@ export async function clearFiles() {
  */
 export function setupDragDrop() {
     const dropZone = document.getElementById('dropZone');
-    const container = document.querySelector('.container');
+    const container = document.querySelector('.app-layout');
 
     // Helper to add/remove visual state
     function setDragOver(active) {
         if (active) {
-            dropZone.classList.add('drag-over');
-            container.classList.add('drag-over');
+            dropZone?.classList.add('drag-over');
+            container?.classList.add('drag-over');
         } else {
-            dropZone.classList.remove('drag-over');
-            container.classList.remove('drag-over');
+            dropZone?.classList.remove('drag-over');
+            container?.classList.remove('drag-over');
         }
     }
 
@@ -205,20 +205,12 @@ export function setupDragDrop() {
             }
         }
 
-        // Let the Python backend handle full paths; trigger a backend drop handler
-        // pywebview will receive the drop event and call back into JS via handleDroppedFiles
-        try {
-            if (window.pywebview && window.pywebview.api && window.pywebview.api.handle_drop_event) {
-                // Some pywebview builds use a custom handler - call it if available
-                await window.pywebview.api.handle_drop_event();
-            }
-        } catch (err) {
-            console.warn('Backend drop handler not available, relying on Python to call handleDroppedFiles:', err);
-        }
+        // Python's pywebview DOM drop handler receives the drop event with full paths
+        // and calls window.handleDroppedFiles(result) directly.
     });
 
-    // Keep original dropZone interactions for clicking to browse
-    dropZone.addEventListener('click', async () => {
+    // Click or keyboard activate dropZone to browse
+    const browseFiles = async () => {
         try {
             const filePaths = await window.pywebview.api.choose_files();
             if (filePaths && filePaths.length > 0) {
@@ -234,6 +226,14 @@ export function setupDragDrop() {
         } catch (error) {
             console.error('Error selecting files:', error);
             showError('Error selecting files: ' + error.message);
+        }
+    };
+
+    dropZone?.addEventListener('click', browseFiles);
+    dropZone?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            browseFiles();
         }
     });
 }

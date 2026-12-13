@@ -7,12 +7,6 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Disable PostHog telemetry before importing pywebview
-os.environ['POSTHOG_DISABLED'] = '1'
-
-# Suppress HuggingFace tokenizers forking warning
-os.environ['TOKENIZERS_PARALLELISM'] = 'false'
-
 import webview
 from api import get_api
 
@@ -20,10 +14,8 @@ from api import get_api
 warnings.filterwarnings("ignore", category=UserWarning, message=".*URL.raw is deprecated.*")
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="httpx")
 
-# Suppress urllib3 and PostHog connection logging
+# Suppress noisy urllib3 connection logging
 logging.getLogger('urllib3').setLevel(logging.WARNING)
-logging.getLogger('posthog').setLevel(logging.WARNING)
-logging.getLogger('botocore').setLevel(logging.WARNING)
 
 # DEBUG LOGGING CONFIGURATION - Set to True to enable console logging to file
 ENABLE_DEBUG_LOGGING = False  # Change to True to enable debug logging
@@ -31,24 +23,29 @@ ENABLE_DEBUG_LOGGING = False  # Change to True to enable debug logging
 def setup_logging():
     """Setup logging configuration."""
     if ENABLE_DEBUG_LOGGING:
-        # Create logs directory in docs/ folder
-        docs_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'docs')
-        os.makedirs(docs_dir, exist_ok=True)
-        log_file = os.path.join(docs_dir, 'metadata_updater_debug.txt')
+        # Use writable app cache dir when frozen, docs/ when running from source
+        if getattr(sys, 'frozen', False):
+            log_dir = get_app_cache_dir()
+        else:
+            log_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'docs')
+        os.makedirs(log_dir, exist_ok=True)
+        log_file = os.path.join(log_dir, 'metadata_updater_debug.txt')
 
-        # Configure logging to both file and console
         logging.basicConfig(
             level=logging.DEBUG,
             format='%(asctime)s - %(levelname)s - %(message)s',
             handlers=[
-                logging.FileHandler(log_file, mode='w', encoding='utf-8'),  # Overwrite log file each run
-                logging.StreamHandler(sys.stdout)  # Also print to console
+                logging.FileHandler(log_file, mode='w', encoding='utf-8'),
+                logging.StreamHandler(sys.stdout)
             ]
         )
 
+        # Also enable search_debug.log when debug logging is turned on
+        from metadata_updater_webview import setup_search_logger
+        setup_search_logger(enable_file=True)
+
         logging.info("Debug logging enabled - logs will be written to: %s", log_file)
     else:
-        # Console-only INFO logging when debug file logging is disabled
         logging.basicConfig(
             level=logging.INFO,
             format='%(levelname)s: %(message)s'

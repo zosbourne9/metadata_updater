@@ -1,4 +1,5 @@
 from typing import Optional, Dict
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
 from simplified_mb_integration import SimplifiedMusicBrainzIntegration
@@ -137,56 +138,52 @@ class SimplifiedMetadataSearcher:
             mb_result = None
             spotify_result = None
 
-            # 1. Try MusicBrainz first (more reliable for metadata)
-            logger.info("\n--- Trying MusicBrainz ---")
-            SEARCH_LOGGER.info(f"\n🎵 MUSICBRAINZ SEARCH")
-            SEARCH_LOGGER.info(f"  Query: Artist='{normalized_artist}' | Title='{search_title}'")
-            try:
-                mb_result = self.musicbrainz.search_metadata(normalized_artist, search_title)
-                if mb_result:
-                    SEARCH_LOGGER.info(f"  ✅ FOUND:")
-                    SEARCH_LOGGER.info(f"    Title: {mb_result.get('title', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Artist: {mb_result.get('artist', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Album: {mb_result.get('album', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Year: {mb_result.get('year', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Genre: {mb_result.get('genre', 'N/A')}")
-                else:
-                    logger.info("MusicBrainz: No results")
-                    SEARCH_LOGGER.info(f"  ❌ NO RESULTS")
-            except Exception as e:
-                logger.error(f"MusicBrainz search error: {e}")
-                SEARCH_LOGGER.info(f"  ❌ ERROR: {e}")
+            # 1 & 2. Query MusicBrainz and Spotify concurrently
+            def _fetch_mb():
+                logger.info("\n--- Trying MusicBrainz ---")
+                SEARCH_LOGGER.info(f"\n🎵 MUSICBRAINZ SEARCH")
+                SEARCH_LOGGER.info(f"  Query: Artist='{normalized_artist}' | Title='{search_title}'")
+                try:
+                    res = self.musicbrainz.search_metadata(normalized_artist, search_title)
+                    if res:
+                        SEARCH_LOGGER.info(f"  ✅ FOUND: {res.get('artist', 'N/A')} - {res.get('title', 'N/A')} ({res.get('album', 'N/A')}, {res.get('year', 'N/A')})")
+                    else:
+                        logger.info("MusicBrainz: No results")
+                        SEARCH_LOGGER.info("  ❌ NO RESULTS")
+                    return res
+                except Exception as e:
+                    logger.error(f"MusicBrainz search error: {e}")
+                    SEARCH_LOGGER.info(f"  ❌ ERROR: {e}")
+                    return None
 
-            # Store MB result for candidate review (thread-local)
+            def _fetch_spotify():
+                logger.info("\n--- Trying Spotify ---")
+                SEARCH_LOGGER.info(f"\n🎵 SPOTIFY SEARCH")
+                SEARCH_LOGGER.info(f"  Query: Artist='{normalized_artist}' | Title='{search_title}'")
+                try:
+                    res = self.spotify.search_metadata(normalized_artist, search_title, original_track_title=original_title)
+                    if res:
+                        SEARCH_LOGGER.info(f"  ✅ FOUND: {res.get('artist', 'N/A')} - {res.get('title', 'N/A')} ({res.get('album', 'N/A')}, {res.get('year', 'N/A')})")
+                    else:
+                        logger.info("Spotify: No results")
+                        SEARCH_LOGGER.info("  ❌ NO RESULTS")
+                    return res
+                except Exception as e:
+                    logger.error(f"Spotify search error: {e}")
+                    SEARCH_LOGGER.info(f"  ❌ ERROR: {e}")
+                    return None
+
+            with ThreadPoolExecutor(max_workers=2) as pair_pool:
+                mb_future = pair_pool.submit(_fetch_mb)
+                sp_future = pair_pool.submit(_fetch_spotify)
+                mb_result = mb_future.result()
+                spotify_result = sp_future.result()
+
+            # Store results for candidate review (thread-local)
             self._thread_local.last_mb_result = mb_result
-            self.last_mb_result = mb_result  # backward compat for single-thread
-
-            # 2. Try Spotify (for additional coverage)
-            logger.info("\n--- Trying Spotify ---")
-            SEARCH_LOGGER.info(f"\n🎵 SPOTIFY SEARCH")
-            SEARCH_LOGGER.info(f"  Query: Artist='{normalized_artist}' | Title='{search_title}'")
-            try:
-                # Pass original title to Spotify so it can search with special chars intact (e.g., "$ave Dat Money")
-                spotify_result = self.spotify.search_metadata(normalized_artist, search_title, original_track_title=original_title)
-                if spotify_result:
-                    SEARCH_LOGGER.info(f"  ✅ FOUND:")
-                    SEARCH_LOGGER.info(f"    Title: {spotify_result.get('title', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Artist: {spotify_result.get('artist', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Album: {spotify_result.get('album', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Year: {spotify_result.get('year', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Genre: {spotify_result.get('genre', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Spotify ID: {spotify_result.get('spotify_id', 'N/A')}")
-                    SEARCH_LOGGER.info(f"    Rating: {spotify_result.get('rating', 'N/A')}")
-                else:
-                    logger.info("Spotify: No results")
-                    SEARCH_LOGGER.info(f"  ❌ NO RESULTS")
-            except Exception as e:
-                logger.error(f"Spotify search error: {e}")
-                SEARCH_LOGGER.info(f"  ❌ ERROR: {e}")
-
-            # Store Spotify result for candidate review (thread-local)
+            self.last_mb_result = mb_result
             self._thread_local.last_spotify_result = spotify_result
-            self.last_spotify_result = spotify_result  # backward compat for single-thread
+            self.last_spotify_result = spotify_result
 
             # 3. Merge results intelligently
             logger.info("\n--- Merging Results ---")
@@ -258,29 +255,27 @@ class SimplifiedMetadataSearcher:
                         result[key] = spotify_data[key]
                         logger.info(f"Filled {key} from Spotify: {spotify_data[key]}")
 
-                # Check for album discrepancy between sources
-                mb_album = result.get('album', '').lower().strip()
-                sp_album = spotify_data.get('album', '').lower().strip()
-                spotify_album_chosen = False  # Track which source we chose for the album
+                # Check for album discrepancy between sources (skip when preserve_album is set)
+                spotify_album_chosen = False
+                if not preserve_album:
+                    mb_album_raw = result.get('album', '')
+                    sp_album_raw = spotify_data.get('album', '')
+                    mb_album = mb_album_raw.lower().strip()
+                    sp_album = sp_album_raw.lower().strip()
 
-                if mb_album and sp_album and mb_album != sp_album:
-                    # Only flag if they're genuinely different (not just case differences)
-                    # and both are not empty/placeholder values
-                    if mb_album not in sp_album and sp_album not in mb_album:
-                        # Try intelligent matching before flagging for review
-                        should_prefer_spotify = self._should_prefer_spotify_album(result.get('album', ''), spotify_data.get('album', ''))
+                    if mb_album and sp_album and mb_album != sp_album:
+                        if mb_album not in sp_album and sp_album not in mb_album:
+                            should_prefer_spotify = self._should_prefer_spotify_album(mb_album_raw, sp_album_raw)
 
-                        if should_prefer_spotify:
-                            # Spotify album is definitely more canonical, use it instead of MB
-                            result['album'] = spotify_data['album']
-                            spotify_album_chosen = True  # Mark that we chose Spotify
-                            logger.info(f"✅ Album intelligent match: using Spotify '{spotify_data.get('album')}' over MB '{result.get('album')}'")
-                            SEARCH_LOGGER.info(f"  ✅ Album intelligent match: using Spotify '{spotify_data.get('album')}' (MB was '{mb_album}')")
-                        else:
-                            # Albums differ and we can't determine which is better - flag for review
-                            logger.info(f"⚠️  Album discrepancy detected: MB='{result.get('album')}' vs Spotify='{spotify_data.get('album')}'")
-                            SEARCH_LOGGER.info(f"  ⚠️  Album mismatch: MB='{result.get('album')}' vs Spotify='{spotify_data.get('album')}' - flagging for review")
-                            result['needs_review'] = True
+                            if should_prefer_spotify:
+                                result['album'] = sp_album_raw
+                                spotify_album_chosen = True
+                                logger.info(f"✅ Album intelligent match: using Spotify '{sp_album_raw}' over MB '{mb_album_raw}'")
+                                SEARCH_LOGGER.info(f"  ✅ Album intelligent match: using Spotify '{sp_album_raw}' (MB was '{mb_album_raw}')")
+                            else:
+                                logger.info(f"⚠️  Album discrepancy detected: MB='{mb_album_raw}' vs Spotify='{sp_album_raw}'")
+                                SEARCH_LOGGER.info(f"  ⚠️  Album mismatch: MB='{mb_album_raw}' vs Spotify='{sp_album_raw}' - flagging for review")
+                                result['needs_review'] = True
 
                 # Special handling for artist: prefer the one with MORE information (featured artists)
                 mb_artist = result.get('artist', '')
@@ -618,10 +613,12 @@ class SimplifiedMetadataSearcher:
         return results
 
     def clear_all_caches(self):
-        """Clear caches for both services."""
+        """Clear caches for all services and merged metadata."""
         try:
             self.musicbrainz.clear_cache()
             self.spotify.clear_cache()
+            if self.cache_manager:
+                self.cache_manager.clear('metadata')
             logger.info("All caches cleared")
         except Exception as e:
             logger.error(f"Error clearing caches: {e}")

@@ -8,23 +8,30 @@ import re
 import unicodedata
 from openai import OpenAI
 from typing import List, Dict, Optional
-from fuzzywuzzy import fuzz
-from constants import AI_MODEL
+from rapidfuzz import fuzz
+from constants import AI_MODEL, HTTP_TIMEOUT
+from title_normalizer import TitleNormalizer
 
 VERSION = "1.2.0"
 
 class ArtistNormalizer:
     def __init__(self, api_key: Optional[str] = None):
-        """Initialize ArtistNormalizer with OpenRouter Gemini 2.5 Flash."""
+        """Initialize ArtistNormalizer with OpenRouter LLM."""
         self.client = None
         
         if api_key:
             self.client = OpenAI(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=api_key,
+                timeout=HTTP_TIMEOUT,
             )
         
-        self.cache_path = './.artist_variations_cache'
+        cache_dir = os.environ.get('CACHE_DIR')
+        self.cache_path = (
+            os.path.join(cache_dir, 'artist_variations_cache.json')
+            if cache_dir
+            else './.artist_variations_cache'
+        )
         self.cache = self.load_cache()
         
         # Initialize patterns for basic normalization
@@ -237,17 +244,9 @@ Return only a JSON array of strings with all known variations:
             "The Beatles feat. Yoko Ono" → "the beatles"
         """
         try:
-            # Convert to lowercase
+            # Step 1: Word-aware leetspeak normalization (preserves real numbers like "50 Cent", "Maroon 5", "Blink-182")
+            name = re.sub(r'[A-Za-z0-9$@!]+', TitleNormalizer._deleet_token, name)
             name = name.lower()
-
-            # Step 1: Normalize leetspeak and special characters
-            # This handles: $ → S, @ → A, ! → I, 3 → E, 4 → A, 5 → S, 7 → T, 0 → O, 1 → I, etc.
-            leetspeak_map = {
-                '$': 's', '@': 'a', '!': 'i', '3': 'e', '4': 'a',
-                '5': 's', '7': 't', '0': 'o', '1': 'i', '8': 'b', '9': 'g'
-            }
-            for leet_char, normal_char in leetspeak_map.items():
-                name = name.replace(leet_char, normal_char)
 
             # Step 2: Remove accents and normalize unicode (é → e, ñ → n, etc.)
             nfd_form = unicodedata.normalize('NFD', name)
@@ -285,7 +284,7 @@ Return only a JSON array of strings with all known variations:
         try:
             if not os.path.exists(self.cache_path):
                 return {}
-            with open(self.cache_path, 'r') as f:
+            with open(self.cache_path, 'r', encoding='utf-8') as f:
                 return json.load(f)
         except Exception as e:
             logger.error(f"Error loading cache: {e}")
@@ -294,7 +293,7 @@ Return only a JSON array of strings with all known variations:
     def save_cache(self) -> None:
         """Save the cache to disk."""
         try:
-            with open(self.cache_path, 'w') as f:
+            with open(self.cache_path, 'w', encoding='utf-8') as f:
                 json.dump(self.cache, f)
         except Exception as e:
             logger.error(f"Error saving cache: {e}")
